@@ -1142,10 +1142,66 @@
         setZoom(Number(chip.dataset.zoom));
       };
 
+      let requestedVideoHeight = 1080;
+      let qualityChannel = null;
+      let qualityLocked = false;
+
+      // This ordered channel carries settings only; media and sync stay on their existing paths.
+      function attachQualityChannel(currentPeer) {
+        const channel = currentPeer.createDataChannel("visidaw-video-quality");
+        qualityChannel = channel;
+        qualityLocked = false;
+        channel.onmessage = async (event) => {
+          if (peer !== currentPeer || qualityChannel !== channel || typeof event.data !== "string"
+              || event.data.length > 1024) return;
+          let command;
+          try { command = JSON.parse(event.data); } catch (_) { return; }
+          if (!command || typeof command !== "object" || Array.isArray(command)) return;
+          if (command.type === "visidaw-quality-lock" && typeof command.locked === "boolean") {
+            qualityLocked = command.locked;
+            return;
+          }
+          if (command.type !== "visidaw-quality-request" || ![720, 1080].includes(command.height)
+              || typeof command.requestId !== "string" || !command.requestId.length
+              || command.requestId.length > 64) return;
+          const reply = (success, message = "") => {
+            if (peer === currentPeer && qualityChannel === channel && channel.readyState === "open")
+              channel.send(JSON.stringify({ type: "visidaw-quality-result", requestId: command.requestId,
+                success, message }));
+          };
+          if (qualityLocked || cameraSwitchInProgress || zoomApplying || !activeVideoTrack) {
+            reply(false, "Camera is busy. Change quality between takes.");
+            return;
+          }
+          const track = activeVideoTrack;
+          const previousHeight = requestedVideoHeight;
+          cameraSwitchInProgress = true;
+          window.cancelAnimationFrame(zoomFrame);
+          zoomFrame = null;
+          pendingZoom = null;
+          refreshCameraControls();
+          try {
+            requestedVideoHeight = command.height;
+            // Ideal dimensions deliberately allow a lower supported mode. The receiver reports
+            // actual decoded dimensions, never these requested values, as received quality.
+            await track.applyConstraints({ ...(track.getConstraints ? track.getConstraints() : {}),
+              ...buildVideoConstraints() });
+            if (track !== activeVideoTrack || peer !== currentPeer) return;
+            reply(true);
+          } catch (_) {
+            requestedVideoHeight = previousHeight;
+            reply(false, "The phone could not apply this quality. Previous camera settings retained.");
+          } finally {
+            cameraSwitchInProgress = false;
+            refreshCameraControls();
+          }
+        };
+      }
+
       function buildVideoConstraints() {
         return {
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
+          width: { ideal: requestedVideoHeight === 1080 ? 1920 : 1280 },
+          height: { ideal: requestedVideoHeight },
           frameRate: { ideal: 30, max: 30 },
           facingMode: { ideal: currentFacingMode }
         };
@@ -1197,7 +1253,7 @@
           zoomSlider.max = zoom.max;
           zoomSlider.step = step;
           zoomSlider.value = typeof settings.zoom === "number" ? settings.zoom : zoom.min;
-          zoomSlider.disabled = false;
+          zoomSlider.disabled = cameraSwitchInProgress;
           zoomLabel.textContent = "Zoom";
           zoomSlider.title = "Adjust camera zoom";
         } else {
@@ -1213,7 +1269,7 @@
 
         if (capabilities.torch === true) {
           torchButton.hidden = false;
-          torchButton.disabled = false;
+          torchButton.disabled = cameraSwitchInProgress;
           torchButton.textContent = torchEnabled ? "Flashlight On" : "Flashlight Off";
           torchButton.className = torchEnabled ? "toggle-on" : "secondary";
         } else {
@@ -1399,6 +1455,7 @@
 
         try {
           await track.applyConstraints({
+            ...buildVideoConstraints(),
             advanced: [{ zoom }]
           });
         } catch (error) {
@@ -1417,7 +1474,7 @@
       async function toggleTorch() {
         const capabilities = getTrackCapabilities(activeVideoTrack);
 
-        if (!activeVideoTrack || !activeVideoTrack.applyConstraints || capabilities.torch !== true) {
+        if (cameraSwitchInProgress || !activeVideoTrack || !activeVideoTrack.applyConstraints || capabilities.torch !== true) {
           noteStatus("This camera doesn't have a flashlight.", "small");
           refreshCameraControls();
           return;
@@ -1427,6 +1484,7 @@
 
         try {
           await activeVideoTrack.applyConstraints({
+            ...buildVideoConstraints(),
             advanced: [{ torch: nextTorch }]
           });
           torchEnabled = nextTorch;
@@ -1527,6 +1585,7 @@
             }
           }
 
+          attachQualityChannel(currentPeer);
           const offer = await peer.createOffer();
           await peer.setLocalDescription(offer);
           await postSignal({

@@ -27,6 +27,7 @@ function page(filename) {
       assert.ok(this.remoteDescription, "remote description must precede ICE candidates");
       this.candidates.push(candidate);
     }
+    createDataChannel(label) { return { label, readyState: "connecting", send() {} }; }
     close() { this.closed = true; }
     addTrack(track) { return { track, async replaceTrack() {} }; }
   }
@@ -42,7 +43,7 @@ function page(filename) {
     window, URLSearchParams, RTCPeerConnection: Peer,
     MediaStream: class {}, performance: { now: () => 1000 },
     navigator: { mediaDevices: { getUserMedia: async () => stream } },
-    setInterval: () => 1, setTimeout: () => 1, clearTimeout() {},
+    setInterval: () => 1, setTimeout: () => 1, clearTimeout() {}, clearInterval() {},
     document: { getElementById(id) {
       if (!elements.has(id)) elements.set(id, {});
       return elements.get(id);

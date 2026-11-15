@@ -140,3 +140,25 @@ on iPhone Safari and Android Chrome, including during desktop recording, before
 qualifying a deployment; mock tests cannot verify device capture behavior.
 
 The embedded receiver records the remote stream with `MediaRecorder`. It assigns chunk sequence numbers before asynchronous reads, waits for the final `dataavailable` event and all reads, and then sends integrity and duration metadata to the native app for local storage and timeline insertion.
+
+## Video quality
+
+Updated VisiDAW builds offer a Video Quality selector in the phone video drawer:
+**1080p / 30 fps** by default, or **720p / 30 fps**. The phone also starts with an
+ideal 1920 x 1080 camera request, capped at 30 fps. Actual dimensions may fall back
+according to the phone/browser and network; VisiDAW displays inbound WebRTC
+resolution/FPS rather than assuming the requested mode was delivered.
+
+The ordered `visidaw-video-quality` data channel sends setting requests and recording
+locks, with request IDs and acknowledgements. It does not carry media or use the
+signaling backend for quality settings. Camera changes use `applyConstraints` on the
+existing track. The receiver refuses to start video recording during an unresolved
+quality change and refuses changes during recording/final chunk reads. Recorder
+protocol v2, timestamps and synchronization behavior remain unchanged. Recorder
+bitrate targets are 8 Mbps at 1080p and 5 Mbps at 720p; browser encoders may differ.
+
+Deploy `index.html` and `desktop.html` together before distributing the matching
+VisiDAW desktop build. Older receivers report quality selection unavailable; older
+phone pages lack the control channel and can still record; the unavailable capability is reported after a timeout.
+Run `npm test` for deterministic protocol coverage. Real iOS/Android recordings on
+macOS and Windows are still required to qualify quality, sustained load and sync.

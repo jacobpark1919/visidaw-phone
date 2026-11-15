@@ -104,6 +104,130 @@
       let captureBoundaryHardTimer = null;
       let activeVisiDAWRecordingTakeId = null;
 
+      // Quality is independent of recorder protocol v2 and capture-clock evidence.
+      let requestedVideoHeight = 1080;
+      let qualityRequestId = "";
+      let qualityChannel = null;
+      let qualityPending = false;
+      let qualityLocked = false;
+      let qualityTimer = null;
+      let qualityStatsTimer = null;
+      let qualityStatsInFlight = false;
+      let qualityNeedsApply = true;
+
+      function emitQuality(status, message = "", metrics = {}) {
+        if (qualityRequestId && window.__JUCE__ && window.__JUCE__.backend)
+          window.__JUCE__.backend.emitEvent("visidawPhoneMediaState", {
+            type: "quality", requestId: qualityRequestId, status, message, ...metrics
+          });
+      }
+
+      function qualityBusy() {
+        return qualityLocked || (mediaRecorder && mediaRecorder.state !== "inactive")
+          || pendingChunkReads > 0 || !!pendingCaptureBoundaryStop;
+      }
+
+      function sendQualityRequest() {
+        if (!qualityRequestId || qualityBusy() || qualityPending) return;
+        qualityNeedsApply = true;
+        clearTimeout(qualityTimer);
+        qualityPending = !!qualityChannel && qualityChannel.readyState === "open";
+        emitQuality(qualityPending ? "changing" : "waiting");
+        if (qualityChannel && qualityChannel.readyState === "open")
+          qualityChannel.send(JSON.stringify({ type: "visidaw-quality-request",
+            requestId: qualityRequestId, height: requestedVideoHeight }));
+        qualityTimer = setTimeout(() => {
+          // Do not mark an in-flight camera mutation complete on timeout: recording must
+          // wait for its acknowledgement or a fresh connection.
+          if (!qualityPending) {
+            emitQuality("unsupported", "Connect an updated phone page to select quality.");
+          } else {
+            emitQuality("error", "Quality was not confirmed. Reconnect the phone to retry.");
+          }
+        }, 10000);
+      }
+
+      window.visidawSetVideoQuality = (height, requestId) => {
+        if (![720, 1080].includes(height) || typeof requestId !== "string"
+            || !requestId.length || requestId.length > 64) return;
+        if (qualityBusy() || qualityPending) {
+          if (window.__JUCE__ && window.__JUCE__.backend)
+            window.__JUCE__.backend.emitEvent("visidawPhoneMediaState", { type: "quality",
+              requestId, status: "error", message: "Wait for recording or the previous quality change to finish." });
+          return;
+        }
+        requestedVideoHeight = height;
+        qualityRequestId = requestId;
+        sendQualityRequest();
+      };
+
+      window.visidawSetVideoQualityLocked = (locked) => {
+        const wasLocked = qualityLocked;
+        qualityLocked = locked === true;
+        if (qualityChannel && qualityChannel.readyState === "open")
+          qualityChannel.send(JSON.stringify({ type: "visidaw-quality-lock", locked: qualityLocked }));
+        if (wasLocked && !qualityLocked && qualityNeedsApply && !qualityPending) sendQualityRequest();
+      };
+
+      function attachQualityChannel(owner, channel) {
+        if (connection !== owner || channel.label !== "visidaw-video-quality"
+            || (qualityChannel && qualityChannel !== channel)) { channel.close(); return; }
+        qualityChannel = channel;
+        channel.onopen = () => {
+          if (connection !== owner || qualityChannel !== channel) return;
+          window.visidawSetVideoQualityLocked(qualityLocked);
+          sendQualityRequest();
+        };
+        channel.onclose = () => {
+          if (qualityChannel !== channel) return;
+          clearTimeout(qualityTimer);
+          qualityChannel = null;
+          emitQuality(qualityPending ? "error" : "waiting", qualityPending
+            ? "Quality change was interrupted. Reconnect the phone before recording."
+            : "Phone disconnected. Reconnect to select quality.");
+        };
+        channel.onmessage = (event) => {
+          if (connection !== owner || qualityChannel !== channel || typeof event.data !== "string"
+              || event.data.length > 1024) return;
+          let result;
+          try { result = JSON.parse(event.data); } catch (_) { return; }
+          if (!result || typeof result !== "object" || Array.isArray(result)) return;
+          if (result.type !== "visidaw-quality-result" || result.requestId !== qualityRequestId
+              || typeof result.success !== "boolean" || !qualityPending) return;
+          clearTimeout(qualityTimer);
+          qualityPending = false;
+          qualityNeedsApply = false;
+          emitQuality(result.success ? "ready" : "error", result.success ? "Waiting for received video quality"
+            : String(result.message || "Phone quality change failed").slice(0, 256));
+        };
+        if (channel.readyState === "open") channel.onopen();
+      }
+
+      async function reportReceivedQuality() {
+        const owner = connection;
+        if (!owner || qualityPending || qualityStatsInFlight || !owner.stream || remoteStream !== owner.stream || !qualityRequestId) return;
+        qualityStatsInFlight = true;
+        const requestId = qualityRequestId;
+        try {
+          const stats = await owner.peer.getStats();
+          if (connection !== owner || requestId !== qualityRequestId || qualityPending
+              || remoteStream !== owner.stream) return;
+          for (const report of stats.values()) {
+            if (report.type !== "inbound-rtp" || (report.kind || report.mediaType) !== "video") continue;
+            const width = report.frameWidth;
+            const height = report.frameHeight;
+            const fps = report.framesPerSecond;
+            if (Number.isInteger(width) && width > 0 && width <= 8192
+                && Number.isInteger(height) && height > 0 && height <= 8192) {
+              const metrics = { width, height };
+              if (Number.isFinite(fps) && fps >= 0 && fps <= 240) metrics.fps = fps;
+              emitQuality("receiving", "", metrics);
+            }
+          }
+        } catch (_) { /* Missing stats must not become invented dimensions or FPS. */ }
+        finally { qualityStatsInFlight = false; }
+      }
+
       window.visidawRecorderProtocolVersion = 2;
 
       sessionLabel.textContent = hasPairingSession ? session : "";
@@ -328,6 +452,8 @@
             ? numericTakeId
             : null;
 
+          if (qualityPending)
+            throw new Error("Wait for phone video quality to finish changing, or reconnect the phone.");
           const streamToRecord = getActiveRemoteStream();
 
           if (!streamToRecord) {
@@ -351,9 +477,9 @@
           }
 
           const mimeType = getRecorderMimeType();
-          mediaRecorder = mimeType
-            ? new MediaRecorder(streamToRecord, { mimeType })
-            : new MediaRecorder(streamToRecord);
+          const recorderOptions = { videoBitsPerSecond: requestedVideoHeight === 1080 ? 8000000 : 5000000 };
+          if (mimeType) recorderOptions.mimeType = mimeType;
+          mediaRecorder = new MediaRecorder(streamToRecord, recorderOptions);
           recorderStopRequested = false;
           clearCaptureBoundaryTimers();
           pendingCaptureBoundaryStop = null;
@@ -552,12 +678,18 @@
       }
 
       function clearPhonePreview() {
+        emitQuality("waiting", "Waiting for phone video");
         stopMediaRecorderNow(); // Finalize the old take; never splice a new phone into it.
         remoteStream = null;
         remote.srcObject = null;
       }
 
       function replacePhoneConnection(state, key) {
+        clearTimeout(qualityTimer);
+        clearInterval(qualityStatsTimer);
+        qualityChannel = null;
+        qualityPending = false;
+        qualityNeedsApply = true;
         if (peer) {
           peer.ontrack = null;
           peer.onicecandidate = null;
@@ -571,6 +703,8 @@
           writes: Promise.resolve(), stream: null };
         connection = owner;
         peer = currentPeer;
+        currentPeer.ondatachannel = (event) => attachQualityChannel(owner, event.channel);
+        qualityStatsTimer = setInterval(reportReceivedQuality, 1000);
         currentPeer.ontrack = (event) => {
           if (connection !== owner) return;
           owner.stream = event.streams && event.streams[0]
