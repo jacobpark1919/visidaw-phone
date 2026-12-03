@@ -8,6 +8,7 @@ It is designed for Vercel:
 - `index.html` opens the iPhone camera over HTTPS and sends it with WebRTC
 - `desktop.html` receives the WebRTC stream and emits ordered protocol-2 recording chunks to VisiDAW
 - `recorder-protocol.js` provides shared recording-duration and capture-boundary calculations
+- `receiver-playout-worker.js` buffers and paces incoming encoded video before decoding
 - `api/signal.js` stores temporary WebRTC offer/answer/ICE signaling messages
 - `api/frame.js` is the older JPEG relay fallback/prototype endpoint
 - `package.json` installs Vercel's KV client for serverless signaling storage
@@ -140,6 +141,46 @@ on iPhone Safari and Android Chrome, including during desktop recording, before
 qualifying a deployment; mock tests cannot verify device capture behavior.
 
 The embedded receiver records the remote stream with `MediaRecorder`. It assigns chunk sequence numbers before asynchronous reads, waits for the final `dataavailable` event and all reads, and then sends integrity and duration metadata to the native app for local storage and timeline insertion.
+
+### Bursty phone video
+
+Receivers with `RTCRtpScriptTransform` use a dedicated worker to hold incoming video
+for 400 ms and release frames at their original 90 kHz RTP timestamp intervals.
+This smooths short delivery stalls before both live preview and MediaRecorder;
+it does not rewrite saved timestamps, change the recorder codec, or repair old takes.
+The worker retains at most 64 encoded frames / 16 MiB, preserves genuine source
+gaps and frame order, and handles RTP timestamp wrap. It is owned by the current
+peer/track and terminated on replacement or track end. Loading, clock, queue, or
+processing failures stop the affected feed and report an error for an active take;
+they cannot silently become a complete recording. Browsers without transform
+support retain the existing unbuffered path.
+
+The tradeoff is additional live-preview latency. The buffer starts when the track
+arrives, never at Record or Stop, and remains fixed during a take.
+Record waits until the buffer has begun releasing video. Protocol 2 and
+the native affine synchronization convention are unchanged: existing observed
+capture/presentation latency and capture-boundary Stop account for the delayed
+video. The requested 400 ms is not used as measured sync evidence. Phone sync
+remains heuristic where exact timestamps are unavailable. Stalls exceeding the
+buffer, sender/camera stalls, clock changes and decoder overload still require
+real-device investigation; this is not a guarantee of uninterrupted recording.
+
+Deploy `desktop.html` and `receiver-playout-worker.js` together. Existing receiver
+pages need to reload to pick up the change. `npm test` covers burst pacing, true
+gaps, wrap, memory limits, worker failures and connection ownership. Before
+production qualification, record moving/count-aloud iPhone and Android takes at
+both quality settings; check preview, A/V sync, Stop tails, playback/export,
+camera flips, reconnects and a long take. Do not infer device qualification from
+the synthetic WebKit test or unit tests.
+
+On macOS, `swift tests/manual/receiver-playout.swift` opens a temporary WebKit
+test window, generates moving 1080p video, introduces a 250 ms sender stall each
+second, and records ten seconds with and without the real worker. It prints live
+frame gaps and writes `baseline.webm` / `buffered.webm` into a fresh temporary
+directory for FFprobe inspection. No camera, microphone or hosted signaling is
+used. Check the reported received dimensions as WebRTC may adapt resolution.
+Capture-latency metadata can be unavailable on synthetic streams; this harness
+does not validate native audio/video sync. It is intentionally outside `npm test`.
 
 ## Video quality
 

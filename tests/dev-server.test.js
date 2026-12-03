@@ -13,7 +13,7 @@ test("local pages and signaling support a complete pairing exchange without Redi
   const post = (body) => fetch(endpoint, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
   });
-  for (const pathname of ["/", "/desktop.html", "/recorder-protocol.js"]) {
+  for (const pathname of ["/", "/desktop.html", "/recorder-protocol.js", "/receiver-playout-worker.js"]) {
     const response = await fetch(origin + pathname);
     assert.equal(response.status, 200);
     assert.ok((await response.text()).length > 0);

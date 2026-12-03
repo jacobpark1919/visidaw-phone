@@ -35,6 +35,7 @@ function createDevServer(kv = createMemoryKv()) {
     ["/index.html", ["index.html", "text/html; charset=utf-8"]],
     ["/desktop.html", ["desktop.html", "text/html; charset=utf-8"]],
     ["/recorder-protocol.js", ["recorder-protocol.js", "text/javascript; charset=utf-8"]],
+    ["/receiver-playout-worker.js", ["receiver-playout-worker.js", "text/javascript; charset=utf-8"]],
     ["/theme.css", ["theme.css", "text/css; charset=utf-8"]],
     ...["jetbrains_mono_nl_regular.ttf", "jetbrains_mono_nl_medium.ttf", "OFL.txt", "AUTHORS.txt"].map((name) => {
       const filename = `assets/fonts/jetbrains-mono/${name}`;

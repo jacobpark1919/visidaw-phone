@@ -1,0 +1,62 @@
+<!-- Manual synthetic WebKit test: no phone, microphone, or external signaling. -->
+<!doctype html><canvas id="c" width="1080" height="1920"></canvas><video id="v" autoplay muted playsinline></video><script>
+const out = x => window.webkit.messageHandlers.result.postMessage(typeof x === 'string' ? x : JSON.stringify(x));
+const sleep = ms => new Promise(r=>setTimeout(r,ms));
+// Delay the sender's encoded output by 250 ms once a second, then release it.
+const workerSource = `onrtctransform = event => {
+  const start = performance.now();
+  event.transformer.readable.pipeThrough(new TransformStream({
+    async transform(frame, controller) {
+      const phase = (performance.now() - start) % 1000;
+      if (phase < 250) await new Promise(resolve => setTimeout(resolve, 250 - phase));
+      controller.enqueue(frame);
+    }
+  })).pipeTo(event.transformer.writable).catch(error => postMessage({error: String(error)}));
+};`;
+const productionWorkerURL=URL.createObjectURL(new Blob([__WORKER_SOURCE__],{type:"text/javascript"}));
+const workerURL=URL.createObjectURL(new Blob([workerSource],{type:'text/javascript'}));
+(async()=>{
+ try {
+  for(const buffered of [false,true]) {
+   out({starting:buffered});
+   const a=new RTCPeerConnection(),b=new RTCPeerConnection();
+   a.onicecandidate=e=>e.candidate&&b.addIceCandidate(e.candidate);
+   b.onicecandidate=e=>e.candidate&&a.addIceCandidate(e.candidate);
+   const ctx=c.getContext('2d');let n=0;
+   const draw=setInterval(()=>{ctx.fillStyle='black';ctx.fillRect(0,0,1080,1920);ctx.fillStyle='white';ctx.fillRect((n++*13)%1000,100,80,1600);},1000/30);
+   const stream=c.captureStream(30);
+   const sender=a.addTrack(stream.getVideoTracks()[0],stream);
+   const workers=[];
+   const makeWorker=(url=workerURL)=>{const w=new Worker(url);workers.push(w);w.onmessage=e=>out(e.data);return w;};
+   sender.transform=new RTCRtpScriptTransform(makeWorker(),{mode:'stall'});
+   const arrival=[],latency=[];let receiving=false;
+   const received=new Promise(resolve=>{b.ontrack=e=>{
+    if(buffered)e.receiver.transform=new RTCRtpScriptTransform(makeWorker(productionWorkerURL));
+    v.srcObject=e.streams[0];receiving=true;
+    v.requestVideoFrameCallback(function tick(now,metadata){if(!receiving)return;arrival.push(now);if(Number.isFinite(metadata.captureTime)&&Number.isFinite(metadata.presentationTime)) latency.push(metadata.presentationTime-metadata.captureTime);v.requestVideoFrameCallback(tick);});
+    resolve(e.streams[0]);
+   };});
+   await a.setLocalDescription(await a.createOffer());await b.setRemoteDescription(a.localDescription);
+   out('offer ready');
+   await b.setLocalDescription(await b.createAnswer());await a.setRemoteDescription(b.localDescription);
+   out('answer ready');
+   const remote=await received;
+   const parameters = sender.getParameters();
+   parameters.degradationPreference = "maintain-resolution";
+   if (parameters.encodings?.length) parameters.encodings[0].maxBitrate = 8000000;
+   await sender.setParameters(parameters);
+   await sleep(1500);arrival.length=0;latency.length=0;
+   const chunks=[];const recorder=new MediaRecorder(remote,{mimeType:'video/webm;codecs=vp9',videoBitsPerSecond:8000000});
+   recorder.ondataavailable=e=>chunks.push(e.data);recorder.start(1000);
+   await sleep(10000);await new Promise(r=>{recorder.onstop=r;recorder.stop();});
+   const gaps=arrival.slice(1).map((t,i)=>t-arrival[i]);
+   latency.sort((a,b)=>a-b);
+   out({buffered,width:v.videoWidth,height:v.videoHeight,frames:arrival.length,maxGap:Math.max(...gaps),over80:gaps.filter(x=>x>80).length,medianCaptureLatencyMs:latency[Math.floor(latency.length/2)]??null});
+   const reader=new FileReader();await new Promise(r=>{reader.onload=r;reader.readAsDataURL(new Blob(chunks));});
+   window.webkit.messageHandlers.result.postMessage({filename:buffered?'buffered.webm':'baseline.webm',data:reader.result.split(',')[1]});
+   receiving=false;clearInterval(draw);a.close();b.close();stream.getTracks().forEach(t=>t.stop());workers.forEach(w=>w.terminate());v.srcObject=null;
+  }
+  out('DONE');
+ }catch(e){out({error:String(e),stack:e.stack});out('FAILED');}
+})();
+</script>

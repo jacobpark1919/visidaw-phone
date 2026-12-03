@@ -160,6 +160,98 @@ test("receiver supports rescanning from older phone pages without offer IDs", as
   assert.equal(receiver.peers[0].closed, true);
 });
 
+function installPlayout(receiver) {
+  const workers = [], timers = new Map();
+  receiver.context.Worker = class {
+    constructor(url) { this.url = url; workers.push(this); }
+    terminate() { this.terminated = true; }
+  };
+  receiver.context.RTCRtpScriptTransform = class {
+    constructor(worker) { this.worker = worker; }
+  };
+  receiver.context.setTimeout = fn => { const id = Symbol(); timers.set(id, fn); return id; };
+  receiver.context.clearTimeout = id => timers.delete(id);
+  const connect = id => {
+    const owner = receiver.run(`replacePhoneConnection({offerId: '${id}'}, '${id}')`);
+    const event = { receiver: { transform: null }, track: { kind: "video" }, streams: [{ id }] };
+    owner.peer.ontrack(event);
+    return { owner, event, worker: workers.at(-1) };
+  };
+  return { workers, timers, connect };
+}
+
+test("video playout owns one worker per receiver and releases it on reconnect and track end", () => {
+  const receiver = page("desktop.html");
+  const f = installPlayout(receiver);
+  const first = f.connect("first");
+  assert.equal(first.worker.url, "/receiver-playout-worker.js");
+  assert.equal(first.event.receiver.transform.worker, first.worker);
+  assert.equal(f.timers.size, 1);
+  first.worker.onmessage({ data: { type: "ready" } });
+  assert.equal(f.timers.size, 0);
+  first.owner.peer.ontrack(first.event);
+  assert.equal(f.workers.length, 1);
+  const second = f.connect("second");
+  assert.equal(first.worker.terminated, true);
+  first.worker.onerror();
+  assert.equal(second.worker.terminated, undefined, "retired workers cannot fail a replacement connection");
+  second.event.track.onended();
+  assert.equal(second.worker.terminated, true);
+  assert.equal(f.timers.size, 0);
+});
+
+test("worker failures and startup timeout fail the active take and clear the stale preview", () => {
+  for (const failure of ["load", "buffer", "timeout"]) {
+    const receiver = page("desktop.html");
+    const f = installPlayout(receiver), current = f.connect("first");
+    receiver.run("activeVisiDAWRecordingTakeId = 42");
+    if (failure === "load") current.worker.onerror();
+    else if (failure === "buffer") current.worker.onmessage({ data: { type: "error" } });
+    else [...f.timers.values()][0]();
+    assert.equal(receiver.elements.get("remote").srcObject, null);
+    assert.equal(current.owner.stream, null);
+    assert.equal(current.worker.terminated, true);
+    assert.equal(current.owner.peer.closed, true);
+    assert.equal(receiver.events.at(-1).type, "error");
+    assert.equal(receiver.events.at(-1).takeId, 42);
+    current.worker.onerror();
+    assert.equal(receiver.events.length, 1);
+  }
+});
+
+test("Record waits for buffered video to start instead of inferring sync from an empty buffer", () => {
+  const receiver = page("desktop.html");
+  const f = installPlayout(receiver), current = f.connect("first");
+  current.worker.onmessage({ data: { type: "ready" } });
+  receiver.run("window.visidawStartWebRtcRecording(42)");
+  assert.match(receiver.events.at(-1).message, /Wait for the phone video preview/);
+  current.worker.onmessage({ data: { type: "playing" } });
+  assert.equal(current.owner.playoutPrimed, true);
+  receiver.run("window.visidawStartWebRtcRecording(43)");
+  assert.doesNotMatch(receiver.events.at(-1).message, /Wait for the phone video preview/);
+  const next = f.connect("second");
+  assert.equal(next.owner.playoutPrimed, false);
+  current.worker.onmessage({ data: { type: "playing" } });
+  assert.equal(next.owner.playoutPrimed, false);
+});
+
+test("unavailable transforms keep legacy preview; audio and existing transforms are untouched", () => {
+  const receiver = page("desktop.html");
+  const f = installPlayout(receiver);
+  const current = f.connect("first");
+  const audio = { receiver: { transform: null }, track: { kind: "audio" } };
+  receiver.context.audioEvent = audio;
+  receiver.run("prepareVideoPlayout(connection, audioEvent)");
+  assert.equal(audio.receiver.transform, null);
+  receiver.context.Worker = class { constructor() { throw Error("unsupported"); } };
+  const unsupported = f.connect("unsupported");
+  assert.equal(unsupported.event.receiver.transform, null);
+  assert.equal(receiver.elements.get("remote").srcObject, unsupported.event.streams[0]);
+  assert.equal(receiver.events.length, 0);
+  assert.equal(current.worker.terminated, true);
+  assert.equal(f.timers.size, 0);
+});
+
 test("phone ignores old answers and ICE, and waits for its own answer before applying candidates", async () => {
   const phone = page("index.html");
   await phone.start();

@@ -454,6 +454,8 @@
 
           if (qualityPending)
             throw new Error("Wait for phone video quality to finish changing, or reconnect the phone.");
+          if (connection?.playoutWorker && !connection.playoutPrimed)
+            throw new Error("Wait for the phone video preview before recording.");
           const streamToRecord = getActiveRemoteStream();
 
           if (!streamToRecord) {
@@ -684,12 +686,61 @@
         remote.srcObject = null;
       }
 
+      function stopVideoPlayout(owner) {
+        if (!owner) return;
+        clearTimeout(owner.playoutDeadline);
+        owner.playoutWorker?.terminate();
+        owner.playoutWorker = null;
+        owner.playoutReceiver = null;
+        owner.playoutPrimed = false;
+      }
+
+      function prepareVideoPlayout(owner, event) {
+        if (event.track.kind !== "video" || !event.receiver
+            || typeof RTCRtpScriptTransform !== "function" || typeof Worker !== "function"
+            || !("transform" in event.receiver)) return;
+        if (owner.playoutWorker && owner.playoutReceiver === event.receiver) return;
+        if (event.receiver.transform) return;
+        // One worker per received video track. Never rebuild or retime it at Record.
+        stopVideoPlayout(owner);
+        let worker;
+        const fail = () => {
+          if (connection !== owner || !worker || owner.playoutWorker !== worker) return;
+          stopVideoPlayout(owner);
+          const message = "Phone video buffering failed. Scan the QR code again to reconnect.";
+          emitToVisiDAW({ type: "error", message });
+          owner.stream = null;
+          clearPhonePreview();
+          owner.peer.close();
+          setStatus(message, "err");
+        };
+        try {
+          worker = new Worker("/receiver-playout-worker.js");
+          owner.playoutWorker = worker;
+          owner.playoutReceiver = event.receiver;
+          worker.onerror = fail;
+          worker.onmessage = ({ data }) => {
+            if (connection !== owner || owner.playoutWorker !== worker) return;
+            if (data?.type === "ready") clearTimeout(owner.playoutDeadline);
+            else if (data?.type === "playing") owner.playoutPrimed = true;
+            else if (data?.type === "error") fail();
+          };
+          owner.playoutDeadline = setTimeout(fail, 5000);
+          event.receiver.transform = new RTCRtpScriptTransform(worker);
+        } catch (_) {
+          // A synchronous construction failure has not admitted a transform.
+          // Older browsers retain their existing unbuffered recording path.
+          stopVideoPlayout(owner);
+        }
+      }
+
       function replacePhoneConnection(state, key) {
         clearTimeout(qualityTimer);
         clearInterval(qualityStatsTimer);
         qualityChannel = null;
         qualityPending = false;
         qualityNeedsApply = true;
+        stopVideoPlayout(connection);
         if (peer) {
           peer.ontrack = null;
           peer.onicecandidate = null;
@@ -707,12 +758,14 @@
         qualityStatsTimer = setInterval(reportReceivedQuality, 1000);
         currentPeer.ontrack = (event) => {
           if (connection !== owner) return;
+          prepareVideoPlayout(owner, event);
           owner.stream = event.streams && event.streams[0]
             ? event.streams[0] : new MediaStream([event.track]);
           remoteStream = owner.stream;
           remote.srcObject = remoteStream;
           event.track.onended = () => {
             if (connection !== owner) return;
+            stopVideoPlayout(owner);
             owner.stream = null;
             clearPhonePreview();
             setStatus("Phone disconnected. Scan the same QR code to reconnect.");
@@ -778,6 +831,7 @@
           }
         } catch (error) {
           if (connection && !connection.answerPosted) {
+            stopVideoPlayout(connection);
             peer.close();
             connection = null;
             peer = null;
