@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Save your VisiPLUG video</title>
+  <link rel="stylesheet" href="/save-video.css">
+  <script src="/save-video.js" defer></script>
+</head>
+<body><main class="card">
+  <h1>Save your VisiPLUG video</h1>
+  <p id="filename" class="meta"></p>
+  <p id="status" role="status" aria-live="polite">Waiting for your video…</p>
+  <div class="actions">
+    <button id="save" disabled>Save to Photos</button>
+    <a id="download" hidden>Download to Files</a>
+  </div>
+  <p class="help">On iPhone, tap Save to Photos, then choose <strong>Save Video</strong> in the share sheet. On Android, choose a photo or gallery app if available.</p>
+  <p class="help">Your video stays in this browser until you choose where to save or share it. VisiPLUG does not upload it to this website.</p>
+  <noscript>Enable JavaScript to save here, or return to the original tab and choose Download to Files.</noscript>
+</main></body>
+</html>

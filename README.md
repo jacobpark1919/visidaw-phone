@@ -69,6 +69,28 @@ Without working KV variables, the phone page can open but WebRTC pairing will no
 
 Deploy this folder as the Vercel project root.
 
+### VisiPLUG export save page
+
+`save-video.html`, `save-video.js`, and `save-video.css` provide the HTTPS endpoint
+for VisiPLUG's **Save to Photos** flow. Deploy these before installing a plugin build
+that uses `/save-video.html`. They do not change camera pairing or signaling.
+
+The plugin's local HTTP page first downloads the MP4 into a Blob. A second user tap
+opens `https://www.visidaw-phone.com/save-video.html` with a random handoff nonce and
+the local page's origin in the fragment. No media URL, transfer token, or video is
+sent to the website. The two tabs check each other's exact origin, window identity,
+and nonce before passing the Blob using `postMessage`. The HTTPS page then calls
+`navigator.share({files: [file]})` directly from a fresh user tap. Keep the opener
+relationship: do not add `noopener` or `Cross-Origin-Opener-Policy: same-origin` to
+this flow. The page's CSP blocks network connections (`connect-src 'none'`).
+
+This avoids iOS's fullscreen player and does not require an upload. iPhone users
+still choose **Save Video** in the native share sheet. Android share targets vary.
+Unsupported browsers, failed transfers, or files over 512 MiB retain the Files
+download fallback. Internet is needed to load this small page; video transfer stays
+local. Tests cover origin/nonce validation, actual-file sharing, cancellation and
+unsupported browsers; physical-device acceptance still requires iPhone/Android.
+
 After deployment, you can verify that KV is working by opening:
 
 ```text
