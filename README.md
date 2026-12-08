@@ -75,7 +75,7 @@ Deploy this folder as the Vercel project root.
 for VisiPLUG's **Download to Photos** flow. Deploy these before installing a plugin build
 that uses `/save-video.html`. They do not change camera pairing or signaling.
 
-The plugin's local HTTP page first downloads the MP4 into a Blob. A second user tap
+The plugin's local HTTP page automatically prepares the MP4 into a Blob as it opens. The first Photos tap
 opens `https://www.visidaw-phone.com/save-video.html` with a random handoff nonce and
 the local page's origin in the fragment. No media URL, transfer token, or video is
 sent to the website. The two tabs check each other's exact origin, window identity,
@@ -86,7 +86,9 @@ this flow. The page's CSP blocks network connections (`connect-src 'none'`).
 
 This avoids iOS's fullscreen player and does not require an upload. iPhone users
 still choose **Save Video** in the native share sheet. Android share targets vary.
-Unsupported browsers, failed transfers, or files over 512 MiB retain the Files
+Both pages keep Files first and Photos second, reserve status space below the
+buttons, and keep both buttons visible while preparing. There is no intermediate
+Continue button. Unsupported browsers, failed transfers, or files over 512 MiB retain the Files
 download fallback. Internet is needed to load this small page; video transfer stays
 local. Tests cover origin/nonce validation, actual-file sharing, cancellation and
 unsupported browsers; physical-device acceptance still requires iPhone/Android.

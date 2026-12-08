@@ -37,10 +37,12 @@
     clearInterval(readyTimer);
     clearTimeout(timeout);
     document.getElementById('filename').textContent = file.name;
+    document.getElementById('detail').textContent = typeof data.detail === 'string' && data.detail.length < 100
+      ? data.detail : 'MP4';
     objectUrl = URL.createObjectURL(file);
     download.href = objectUrl;
     download.download = file.name;
-    download.hidden = false;
+    download.removeAttribute('aria-disabled');
     let supported = false;
     try { supported = window.isSecureContext && !!navigator.share && !!navigator.canShare?.({ files: [file] }); } catch (_) {}
     save.disabled = !supported;
@@ -64,7 +66,7 @@
   readyTimer = setInterval(ready, 500);
   timeout = setTimeout(() => {
     clearInterval(readyTimer);
-    if (!file) status.textContent = 'No video received. Return to the original tab and tap Continue to Photos again. Keep both tabs open.';
+    if (!file) status.textContent = 'No video received. Return to the original tab and tap Download to Photos again. Keep both tabs open.';
   }, 30000);
   ready();
 })();
