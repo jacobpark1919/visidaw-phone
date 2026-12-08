@@ -72,7 +72,7 @@ Deploy this folder as the Vercel project root.
 ### VisiPLUG export save page
 
 `save-video.html`, `save-video.js`, and `save-video.css` provide the HTTPS endpoint
-for VisiPLUG's **Save to Photos** flow. Deploy these before installing a plugin build
+for VisiPLUG's **Download to Photos** flow. Deploy these before installing a plugin build
 that uses `/save-video.html`. They do not change camera pairing or signaling.
 
 The plugin's local HTTP page first downloads the MP4 into a Blob. A second user tap

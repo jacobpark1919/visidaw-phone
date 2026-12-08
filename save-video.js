@@ -20,7 +20,7 @@
     } catch (_) { return false; }
   }
   if (!parent || !localOrigin(parentOrigin) || !/^[a-f0-9]{32}$/.test(channel || '')) {
-    status.textContent = 'Open this page using Save to Photos on your VisiPLUG download page.';
+    status.textContent = 'Open this page using Download to Photos on your VisiPLUG download page.';
     return;
   }
   window.addEventListener('message', event => {
@@ -44,7 +44,7 @@
     let supported = false;
     try { supported = window.isSecureContext && !!navigator.share && !!navigator.canShare?.({ files: [file] }); } catch (_) {}
     save.disabled = !supported;
-    status.textContent = supported ? 'Ready. Tap Save to Photos to open your phone’s share sheet.'
+    status.textContent = supported ? 'Ready. Tap Download to Photos to open your phone’s share sheet.'
       : 'This browser cannot share video files. Download to Files, then use Share → Save Video on iPhone.';
     parent.postMessage({ type: 'visiplug-photos-received', channel }, parentOrigin);
   });
